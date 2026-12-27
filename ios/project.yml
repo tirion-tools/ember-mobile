@@ -1,0 +1,57 @@
+name: Ember
+options:
+  bundleIdPrefix: tools.tirion
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  EmberApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: EmberApp
+      - path: Shared
+    dependencies:
+      - framework: Frameworks/EmberFFI.xcframework
+        embed: false
+      - target: EmberNotificationService
+        embed: true
+    entitlements:
+      path: EmberApp/EmberApp.entitlements
+      properties:
+        aps-environment: production
+        com.apple.security.application-groups:
+          - group.tools.tirion.ember
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tools.tirion.ember
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_KEY_CFBundleDisplayName: Ember
+        INFOPLIST_KEY_UIBackgroundModes: fetch remote-notification
+
+  EmberNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: EmberNotificationService
+      - path: Shared
+    dependencies:
+      - framework: Frameworks/EmberFFI.xcframework
+        embed: false
+    entitlements:
+      path: EmberNotificationService/EmberNotificationService.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.tools.tirion.ember
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tools.tirion.ember.notification-service
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: EmberNotificationService/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService

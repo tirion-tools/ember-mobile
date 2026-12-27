@@ -1,0 +1,9 @@
+build/
+dist/
+.cache/
+ios/Ember.xcodeproj/
+ios/Frameworks/EmberFFI.xcframework/
+*.apk
+*.idsig
+*.keystore
+.DS_Store

@@ -103,6 +103,14 @@ public enum EmberCore {
         return id
     }
 
+    public static func derivePushToken(circleKeyB64: String, deviceId: String) throws -> String {
+        var errPtr: UnsafeMutablePointer<CChar>?
+        guard let tok = takeString(ember_derive_push_token(circleKeyB64, deviceId, &errPtr)) else {
+            throw EmberError.core(takeString(errPtr) ?? "Failed to derive push token")
+        }
+        return tok
+    }
+
     public static func relayBoxURL(relayURL: String, mailboxId: String) throws -> String {
         var errPtr: UnsafeMutablePointer<CChar>?
         guard let url = takeString(ember_relay_box_url(relayURL, mailboxId, &errPtr)) else {

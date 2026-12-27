@@ -20,6 +20,9 @@ public final class EmberNative {
     /** Returns String[]{ mailboxIdHex, error } */
     public static native String[] deriveMailboxId(String circleKeyB64, String deviceId, boolean legacyHearthV1);
 
+    /** Returns String[]{ pushTokenB64Url, error } */
+    public static native String[] derivePushToken(String circleKeyB64, String deviceId);
+
     /** Returns String[]{ boxUrl, error } */
     public static native String[] relayBoxUrl(String relayUrl, String mailboxId);
 

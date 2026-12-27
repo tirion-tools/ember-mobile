@@ -7,11 +7,13 @@ import android.content.Intent;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Receives UnifiedPush distributor events:
+ * Receives UnifiedPush distributor events after authenticating the 128-bit distributor `token`
+ * extra against our local subscription ID (blocking spoofed intents from co-resident apps):
  *   - NEW_ENDPOINT: registers the endpoint with ember-relay for every watched mailbox.
  *   - MESSAGE: content-free doorbell ping {"v":1,"mailbox_id":"<32-hex>"}; immediately fetches
  *     the encrypted envelope, decrypts locally via libember, and posts an urgent notification.
@@ -23,10 +25,18 @@ public final class UnifiedPushReceiver extends BroadcastReceiver {
 
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
 
+    private static boolean tokenMatches(String expected, String provided) {
+        if (expected == null || provided == null || expected.isEmpty()) return false;
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                provided.getBytes(StandardCharsets.UTF_8));
+    }
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null || intent.getAction() == null) return;
         final String action = intent.getAction();
+        final String providedToken = intent.getStringExtra("token");
         final Context appCtx = context.getApplicationContext();
         final PendingResult pr = goAsync();
 
@@ -34,8 +44,10 @@ public final class UnifiedPushReceiver extends BroadcastReceiver {
             final String endpoint = intent.getStringExtra("endpoint");
             EXEC.execute(() -> {
                 try {
+                    EmberRepository repo = new EmberRepository(appCtx);
+                    if (!tokenMatches(repo.getOrCreateSubId(), providedToken)) return;
                     if (endpoint != null && !endpoint.isEmpty()) {
-                        new EmberRepository(appCtx).registerAllDoorbells(endpoint);
+                        repo.registerAllDoorbells(endpoint);
                     }
                 } finally {
                     pr.finish();
@@ -44,7 +56,9 @@ public final class UnifiedPushReceiver extends BroadcastReceiver {
         } else if (ACTION_UNREGISTERED.equals(action)) {
             EXEC.execute(() -> {
                 try {
-                    new EmberRepository(appCtx).setUnifiedPushEndpoint(null);
+                    EmberRepository repo = new EmberRepository(appCtx);
+                    if (!tokenMatches(repo.getOrCreateSubId(), providedToken)) return;
+                    repo.setUnifiedPushEndpoint(null);
                 } finally {
                     pr.finish();
                 }
@@ -54,6 +68,8 @@ public final class UnifiedPushReceiver extends BroadcastReceiver {
             final String strMsg = intent.getStringExtra("message");
             EXEC.execute(() -> {
                 try {
+                    EmberRepository repo = new EmberRepository(appCtx);
+                    if (!tokenMatches(repo.getOrCreateSubId(), providedToken)) return;
                     String text = rawBytes != null
                             ? new String(rawBytes, StandardCharsets.UTF_8)
                             : (strMsg != null ? strMsg : "");
@@ -62,7 +78,7 @@ public final class UnifiedPushReceiver extends BroadcastReceiver {
                         JSONObject o = new JSONObject(text);
                         mailboxId = o.optString("mailbox_id", null);
                     } catch (Exception ignored) {}
-                    new EmberRepository(appCtx).refreshByMailboxId(mailboxId);
+                    repo.refreshByMailboxId(mailboxId);
                 } finally {
                     pr.finish();
                 }

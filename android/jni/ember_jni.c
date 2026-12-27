@@ -87,6 +87,20 @@ Java_com_tirion_ember_EmberNative_deriveMailboxId(JNIEnv* env, jclass clazz, jst
 }
 
 JNIEXPORT jobjectArray JNICALL
+Java_com_tirion_ember_EmberNative_derivePushToken(JNIEnv* env, jclass clazz, jstring jkey,
+                                                  jstring jdeviceId) {
+  (void)clazz;
+  if (!jkey || !jdeviceId) return make_str_pair(env, NULL, NULL);
+  const char* key = (*env)->GetStringUTFChars(env, jkey, NULL);
+  const char* dev = (*env)->GetStringUTFChars(env, jdeviceId, NULL);
+  char* err = NULL;
+  char* tok = (key && dev) ? ember_derive_push_token(key, dev, &err) : NULL;
+  if (key) (*env)->ReleaseStringUTFChars(env, jkey, key);
+  if (dev) (*env)->ReleaseStringUTFChars(env, jdeviceId, dev);
+  return make_str_pair(env, tok, err);
+}
+
+JNIEXPORT jobjectArray JNICALL
 Java_com_tirion_ember_EmberNative_relayBoxUrl(JNIEnv* env, jclass clazz, jstring jrelayUrl,
                                               jstring jmailboxId) {
   (void)clazz;

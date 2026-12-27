@@ -23,9 +23,8 @@ final class NotificationService: UNNotificationServiceExtension {
 
         Task {
             defer { contentHandler(content) }
-            var members = EmberSharedDefaults.loadMembers()
-            guard let idx = members.firstIndex(where: { $0.mailbox_id == mailboxId }) else { return }
-            let meta = members[idx]
+            let members = EmberSharedDefaults.loadMembers()
+            guard let meta = members.first(where: { $0.mailbox_id == mailboxId }) else { return }
             guard let circleKey = KeychainStore.loadCircleKey(deviceId: meta.device_id) else { return }
             guard let boxURL = try? EmberCore.relayBoxURL(relayURL: meta.relay_url, mailboxId: mailboxId) else { return }
 
@@ -37,15 +36,27 @@ final class NotificationService: UNNotificationServiceExtension {
                 envelopeJSON: fetched.envelope,
                 fetchError: fetched.error,
                 nowUnixSecs: now
-            ) else { return }
+            ) else {
+                content.title = "\(meta.device_name) (\(meta.app == "graphein" ? "Graphein" : "Hearth"))"
+                content.subtitle = "Tamper warning"
+                content.body = "Status check failed cryptographic verification."
+                content.sound = .default
+                return
+            }
 
-            members[idx].last_seen_seq = max(members[idx].last_seen_seq, result.updatedSeq)
-            members[idx].last_notified_seq = max(members[idx].last_notified_seq, result.updatedSeq)
-            EmberSharedDefaults.saveMembers(members)
+            EmberSharedDefaults.updateMembers { list in
+                if let i = list.firstIndex(where: { $0.device_id == meta.device_id }) {
+                    list[i].last_seen_seq = max(list[i].last_seen_seq, result.updatedSeq)
+                    list[i].last_notified_seq = max(list[i].last_notified_seq, result.updatedSeq)
+                }
+            }
 
             let v = result.view
             content.title = "\(v.device_name) (\(v.appDisplayName))"
-            if v.cold {
+            if v.status_label == "Tamper warning" {
+                content.subtitle = "Tamper warning"
+                content.body = v.error ?? v.headline
+            } else if v.cold {
                 content.subtitle = "Gone cold"
                 content.body = v.headline
             } else if let firstAlert = v.alerts.first {

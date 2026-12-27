@@ -11,12 +11,14 @@ import java.nio.charset.StandardCharsets;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Strict TLS 1.2+ HTTP client for ember-relay (refuses non-HTTPS except 127.0.0.1 tests,
- * refuses 3xx redirects, caps response body at 32 KiB).
+ * Strict TLS 1.2+ HTTP client for ember-relay (strictly HTTPS-only in production; loopback HTTP
+ * allowed solely when host tests set `allowLoopbackForTests = true`; refuses 3xx redirects;
+ * caps response body at 32 KiB).
  */
 public final class EmberHttp {
     private static final int TIMEOUT_MS = 10_000;
     private static final int MAX_RESPONSE_BYTES = 32 * 1024;
+    static volatile boolean allowLoopbackForTests = false;
 
     public static final class Response {
         public final int status;
@@ -33,11 +35,15 @@ public final class EmberHttp {
     private EmberHttp() {}
 
     public static Response request(String method, String urlStr, String jsonBody) {
+        return request(method, urlStr, jsonBody, null);
+    }
+
+    public static Response request(String method, String urlStr, String jsonBody, String pushToken) {
         HttpURLConnection conn = null;
         try {
             URL url = URI.create(urlStr).toURL();
             String proto = url.getProtocol();
-            boolean loopback = "http".equalsIgnoreCase(proto)
+            boolean loopback = allowLoopbackForTests && "http".equalsIgnoreCase(proto)
                     && ("127.0.0.1".equals(url.getHost()) || "localhost".equals(url.getHost()));
             if (!"https".equalsIgnoreCase(proto) && !loopback) {
                 return new Response(0, null, "Refused insecure relay URL");
@@ -50,8 +56,11 @@ public final class EmberHttp {
             conn.setConnectTimeout(TIMEOUT_MS);
             conn.setReadTimeout(TIMEOUT_MS);
             conn.setInstanceFollowRedirects(false);
-            conn.setRequestProperty("User-Agent", "TirionEmber-Android/0.1");
+            conn.setRequestProperty("User-Agent", "TirionEmber-Android/0.2");
             conn.setRequestProperty("Accept", "application/json");
+            if (pushToken != null && !pushToken.isEmpty()) {
+                conn.setRequestProperty("X-Push-Token", pushToken);
+            }
 
             if (jsonBody != null) {
                 byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
@@ -95,17 +104,18 @@ public final class EmberHttp {
         }
     }
 
-    public static Response registerUnifiedPush(String relayUrl, String mailboxId, String subId, String endpoint) {
+    public static Response registerUnifiedPush(String relayUrl, String mailboxId, String pushToken,
+                                               String subId, String endpoint) {
         String cleanBase = relayUrl.endsWith("/") ? relayUrl.substring(0, relayUrl.length() - 1) : relayUrl;
         String url = cleanBase + "/v1/push/" + mailboxId;
         String payload = "{\"sub_id\":\"" + jsonEscape(subId) + "\",\"kind\":\"unifiedpush\",\"endpoint\":\""
                 + jsonEscape(endpoint) + "\"}";
-        return request("POST", url, payload);
+        return request("POST", url, payload, pushToken);
     }
 
-    public static Response unregisterPush(String relayUrl, String mailboxId, String subId) {
+    public static Response unregisterPush(String relayUrl, String mailboxId, String pushToken, String subId) {
         String cleanBase = relayUrl.endsWith("/") ? relayUrl.substring(0, relayUrl.length() - 1) : relayUrl;
-        return request("DELETE", cleanBase + "/v1/push/" + mailboxId + "/" + subId, null);
+        return request("DELETE", cleanBase + "/v1/push/" + mailboxId + "/" + subId, null, pushToken);
     }
 
     private static String jsonEscape(String s) {

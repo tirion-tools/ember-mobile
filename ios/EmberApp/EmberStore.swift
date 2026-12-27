@@ -54,15 +54,17 @@ final class EmberStore: ObservableObject {
                 last_notified_seq: 0,
                 notified_cold: false
             )
-            var list = EmberSharedDefaults.loadMembers()
-            list.removeAll { $0.device_id == meta.device_id }
-            list.append(meta)
-            EmberSharedDefaults.saveMembers(list)
+            EmberSharedDefaults.updateMembers { list in
+                list.removeAll { $0.device_id == meta.device_id }
+                list.append(meta)
+            }
 
-            if let token = EmberSharedDefaults.apnsTokenHex {
+            if let token = EmberSharedDefaults.apnsTokenHex,
+               let pushToken = try? EmberCore.derivePushToken(circleKeyB64: payload.circle_key_b64, deviceId: payload.device_id) {
                 await EmberRelayClient.registerApnsDoorbell(
                     relayURL: meta.relay_url,
                     mailboxId: meta.mailbox_id,
+                    pushToken: pushToken,
                     subId: EmberSharedDefaults.getOrCreateSubId(),
                     apnsTokenHex: token
                 )
@@ -75,16 +77,20 @@ final class EmberStore: ObservableObject {
     }
 
     func removeMember(deviceId: String) async {
-        var list = EmberSharedDefaults.loadMembers()
-        let removed = list.first { $0.device_id == deviceId }
-        list.removeAll { $0.device_id == deviceId }
-        EmberSharedDefaults.saveMembers(list)
+        let circleKey = KeychainStore.loadCircleKey(deviceId: deviceId)
+        var removed: EmberWatchedMemberMeta?
+        EmberSharedDefaults.updateMembers { list in
+            removed = list.first { $0.device_id == deviceId }
+            list.removeAll { $0.device_id == deviceId }
+        }
         KeychainStore.deleteCircleKey(deviceId: deviceId)
         views.removeAll { $0.device_id == deviceId }
-        if let m = removed {
+        if let m = removed, let ck = circleKey,
+           let pushToken = try? EmberCore.derivePushToken(circleKeyB64: ck, deviceId: m.device_id) {
             await EmberRelayClient.unregisterDoorbell(
                 relayURL: m.relay_url,
                 mailboxId: m.mailbox_id,
+                pushToken: pushToken,
                 subId: EmberSharedDefaults.getOrCreateSubId()
             )
         }
@@ -95,12 +101,16 @@ final class EmberStore: ObservableObject {
         apnsConnected = true
         let subId = EmberSharedDefaults.getOrCreateSubId()
         for m in EmberSharedDefaults.loadMembers() {
-            await EmberRelayClient.registerApnsDoorbell(
-                relayURL: m.relay_url,
-                mailboxId: m.mailbox_id,
-                subId: subId,
-                apnsTokenHex: tokenHex
-            )
+            if let ck = KeychainStore.loadCircleKey(deviceId: m.device_id),
+               let pushToken = try? EmberCore.derivePushToken(circleKeyB64: ck, deviceId: m.device_id) {
+                await EmberRelayClient.registerApnsDoorbell(
+                    relayURL: m.relay_url,
+                    mailboxId: m.mailbox_id,
+                    pushToken: pushToken,
+                    subId: subId,
+                    apnsTokenHex: tokenHex
+                )
+            }
         }
     }
 
@@ -157,8 +167,18 @@ final class EmberStore: ObservableObject {
             }
         }
 
-        EmberSharedDefaults.saveMembers(members)
-        views = nextViews
+        let snapshotMembers = members
+        EmberSharedDefaults.updateMembers { cur in
+            for i in cur.indices {
+                if let ev = snapshotMembers.first(where: { $0.device_id == cur[i].device_id }) {
+                    cur[i].last_seen_seq = max(cur[i].last_seen_seq, ev.last_seen_seq)
+                    cur[i].last_notified_seq = max(cur[i].last_notified_seq, ev.last_notified_seq)
+                    cur[i].notified_cold = ev.notified_cold
+                }
+            }
+        }
+        let aliveIds = Set(EmberSharedDefaults.loadMembers().map(\.device_id))
+        views = nextViews.filter { aliveIds.contains($0.device_id) }
         statusMessage = nextViews.isEmpty ? "No family devices yet." : "Checked \(nextViews.count) \(nextViews.count == 1 ? "device" : "devices")."
     }
 

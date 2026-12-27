@@ -238,7 +238,10 @@ public final class EmberRepository {
             // Register UnifiedPush doorbell if already connected.
             String ep = getUnifiedPushEndpoint();
             if (ep != null && !ep.isEmpty()) {
-                EmberHttp.registerUnifiedPush(m.relayUrl, m.mailboxId, getOrCreateSubId(), ep);
+                String[] pt = EmberNative.derivePushToken(circleKey, deviceId);
+                if (pt != null && pt[0] != null) {
+                    EmberHttp.registerUnifiedPush(m.relayUrl, m.mailboxId, pt[0], getOrCreateSubId(), ep);
+                }
             }
             return null;
         } catch (Exception e) {
@@ -248,6 +251,7 @@ public final class EmberRepository {
 
     public void removeMember(String deviceId) {
         WatchedMember removed = null;
+        String circleKey = vault.getCircleKey(deviceId);
         synchronized (this) {
             List<WatchedMember> list = loadMembers();
             for (WatchedMember m : list) {
@@ -264,8 +268,11 @@ public final class EmberRepository {
             saveCachedCards(cards);
         }
         vault.removeCircleKey(deviceId);
-        if (removed != null && removed.mailboxId != null && !removed.mailboxId.isEmpty()) {
-            EmberHttp.unregisterPush(removed.relayUrl, removed.mailboxId, getOrCreateSubId());
+        if (removed != null && removed.mailboxId != null && !removed.mailboxId.isEmpty() && circleKey != null) {
+            String[] pt = EmberNative.derivePushToken(circleKey, deviceId);
+            if (pt != null && pt[0] != null) {
+                EmberHttp.unregisterPush(removed.relayUrl, removed.mailboxId, pt[0], getOrCreateSubId());
+            }
         }
     }
 
@@ -274,9 +281,48 @@ public final class EmberRepository {
         String subId = getOrCreateSubId();
         for (WatchedMember m : loadMembers()) {
             if (m.mailboxId != null && !m.mailboxId.isEmpty()) {
-                EmberHttp.registerUnifiedPush(m.relayUrl, m.mailboxId, subId, endpoint);
+                String ck = vault.getCircleKey(m.deviceId);
+                if (ck != null) {
+                    String[] pt = EmberNative.derivePushToken(ck, m.deviceId);
+                    if (pt != null && pt[0] != null) {
+                        EmberHttp.registerUnifiedPush(m.relayUrl, m.mailboxId, pt[0], subId, endpoint);
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * Merges updated sequence/notification fields back into the CURRENT saved list under lock
+     * so concurrent removeMember() calls can never be resurrected by an in-flight refresh.
+     */
+    private synchronized List<MemberCard> commitRefreshUpdates(List<WatchedMember> evaluated,
+                                                               List<MemberCard> newCards) {
+        List<WatchedMember> current = loadMembers();
+        for (WatchedMember cur : current) {
+            for (WatchedMember ev : evaluated) {
+                if (cur.deviceId.equals(ev.deviceId)) {
+                    cur.lastSeenSeq = Math.max(cur.lastSeenSeq, ev.lastSeenSeq);
+                    cur.lastNotifiedSeq = Math.max(cur.lastNotifiedSeq, ev.lastNotifiedSeq);
+                    cur.notifiedCold = ev.notifiedCold;
+                    if (ev.mailboxId != null && !ev.mailboxId.isEmpty()) cur.mailboxId = ev.mailboxId;
+                    break;
+                }
+            }
+        }
+        saveMembers(current);
+
+        List<MemberCard> filtered = new ArrayList<>();
+        for (MemberCard c : newCards) {
+            for (WatchedMember cur : current) {
+                if (cur.deviceId.equals(c.deviceId)) {
+                    filtered.add(c);
+                    break;
+                }
+            }
+        }
+        saveCachedCards(filtered);
+        return filtered;
     }
 
     /**
@@ -287,18 +333,11 @@ public final class EmberRepository {
         List<WatchedMember> members = loadMembers();
         List<MemberCard> cards = new ArrayList<>();
         long nowSecs = System.currentTimeMillis() / 1000L;
-        boolean dirty = false;
 
         for (WatchedMember m : members) {
-            MemberCard card = evaluateOne(m, nowSecs, allowNotify);
-            cards.add(card);
-            dirty = true;
+            cards.add(evaluateOne(m, nowSecs, allowNotify));
         }
-        if (dirty) {
-            saveMembers(members);
-        }
-        saveCachedCards(cards);
-        return cards;
+        return commitRefreshUpdates(members, cards);
     }
 
     /**
@@ -312,20 +351,31 @@ public final class EmberRepository {
         }
         List<WatchedMember> members = loadMembers();
         long nowSecs = System.currentTimeMillis() / 1000L;
-        List<MemberCard> cards = loadCachedCards();
-        boolean matched = false;
         for (WatchedMember m : members) {
             if (mailboxId.equals(m.mailboxId)) {
-                matched = true;
                 MemberCard updated = evaluateOne(m, nowSecs, true);
-                cards.removeIf(c -> c.deviceId.equals(m.deviceId));
-                cards.add(updated);
+                synchronized (this) {
+                    List<WatchedMember> cur = loadMembers();
+                    boolean stillPresent = false;
+                    for (WatchedMember x : cur) {
+                        if (x.deviceId.equals(m.deviceId)) {
+                            x.lastSeenSeq = Math.max(x.lastSeenSeq, m.lastSeenSeq);
+                            x.lastNotifiedSeq = Math.max(x.lastNotifiedSeq, m.lastNotifiedSeq);
+                            x.notifiedCold = m.notifiedCold;
+                            stillPresent = true;
+                            break;
+                        }
+                    }
+                    if (stillPresent) {
+                        saveMembers(cur);
+                        List<MemberCard> cards = loadCachedCards();
+                        cards.removeIf(c -> c.deviceId.equals(m.deviceId));
+                        cards.add(updated);
+                        saveCachedCards(cards);
+                    }
+                }
                 break;
             }
-        }
-        if (matched) {
-            saveMembers(members);
-            saveCachedCards(cards);
         }
     }
 
